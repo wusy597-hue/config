@@ -2,6 +2,8 @@ package config_test
 
 import (
 	"encoding/json"
+	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"testing"
@@ -11,6 +13,51 @@ import (
 )
 
 const testdataFile string = "testdata/.env"
+
+func TestFromBytesIntoMap(t *testing.T) {
+	actual := map[string]string{"KEEP": "yes", "HOST": "old"}
+	input := []byte("HOST=localhost\nADDRESS=http://$HOST\nEMPTY=\n")
+
+	if err := config.New().FromBytes(actual, input); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := map[string]string{"KEEP": "yes", "HOST": "localhost", "ADDRESS": "http://localhost", "EMPTY": ""}
+	if !maps.Equal(actual, expected) {
+		t.Errorf("got %v, want %v", actual, expected)
+	}
+}
+
+func TestFromFileIntoMapPointer(t *testing.T) {
+	var actual map[string]string
+	if err := config.New().FromFile(&actual, testdataFile, "testdata/.env2"); err != nil {
+		t.Fatal(err)
+	}
+
+	if actual["MONGO_OTHER"] != "1" || actual["AAA"] != "BBB" {
+		t.Errorf("expected interpolated and merged values, got %v", actual)
+	}
+
+	alias := actual
+	if err := config.New().FromBytes(&actual, []byte("AAA=updated")); err != nil {
+		t.Fatal(err)
+	}
+
+	if alias["AAA"] != "updated" || actual["MONGO_OTHER"] != "1" {
+		t.Error("expected an existing map to be updated in place")
+	}
+}
+
+func TestInvalidMapTargets(t *testing.T) {
+	var uninitialized map[string]string
+	var missing *map[string]string
+
+	for _, target := range []any{uninitialized, missing, map[string]int{}} {
+		if err := config.New().FromBytes(target, nil); !errors.Is(err, config.ErrInvalidConfigType) {
+			t.Errorf("expected invalid config type for %T, got %v", target, err)
+		}
+	}
+}
 
 func TestFromFileWithDefaultFile(t *testing.T) {
 	// Temporarily switch to testdata directory to read .env by default
@@ -49,29 +96,36 @@ func TestFromFileWithCustomFiles(t *testing.T) {
 	}
 }
 
-func TestFromFileWithOneMissingFile(t *testing.T) {
-	actual := testdata.EnvFile{}
-	err := config.New().FromFile(&actual, "somefile")
+func assertMissingFile(t *testing.T, err error, path string) {
+	t.Helper()
 
-	if err == nil {
-		t.Fatal("error expected")
+	var fileErr *os.PathError
+	if !errors.Is(err, os.ErrNotExist) || !errors.As(err, &fileErr) || fileErr.Path != path || fileErr.Op != "open" {
+		t.Fatalf("expected a missing file error opening %q, got %v", path, err)
+	}
+}
+
+func TestFromFileWithOneMissingFile(t *testing.T) {
+	var vars map[string]string
+	for _, target := range []any{&testdata.EnvFile{}, &vars} {
+		err := config.New().FromFile(target, "somefile")
+		assertMissingFile(t, err, "somefile")
 	}
 
-	if err.Error() != "open somefile: no such file or directory" {
-		t.Fatal("incorrect error message:", err)
+	if vars != nil {
+		t.Error("failed read initialized the map")
 	}
 }
 
 func TestFromFileWithMultipleFilesWhenOneIsMissing(t *testing.T) {
-	actual := testdata.EnvFile{}
-	err := config.New().FromFile(&actual, "testdata/.env", "someotherfile", "testdata/.env2")
-
-	if err == nil {
-		t.Fatal("error expected")
+	vars := map[string]string{"A": "original"}
+	for _, target := range []any{&testdata.EnvFile{}, vars} {
+		err := config.New().FromFile(target, testdataFile, "someotherfile", "testdata/.env2")
+		assertMissingFile(t, err, "someotherfile")
 	}
 
-	if err.Error() != "open someotherfile: no such file or directory" {
-		t.Fatal("incorrect error message:", err)
+	if !maps.Equal(vars, map[string]string{"A": "original"}) {
+		t.Errorf("failed read modified the map: %v", vars)
 	}
 }
 
