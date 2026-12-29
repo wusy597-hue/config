@@ -58,6 +58,22 @@ go get github.com/andreiavrammsd/config
 
 See [examples](./examples_test.go) and [tests](./config_test.go).
 
+### Read dotenv values without a struct
+
+Pass an initialized `map[string]string` to `FromBytes` or `FromFile` when the keys are not known in advance.
+
+```go
+vars := make(map[string]string)
+if err := config.New().FromBytes(vars, []byte("HOST=localhost\nURL=http://$HOST")); err != nil {
+	log.Fatal(err)
+}
+fmt.Println(vars["URL"]) // http://localhost
+```
+
+If the map is nil, pass `&vars` so the parser can initialize it. A nil map passed by value returns `ErrInvalidConfigType`.
+Values are interpolated before updating the map. Matching keys are overwritten and unrelated entries are preserved.
+If a file cannot be read, the map stays unchanged.
+
 ## Testing and QA tools for development
 
 See [Makefile](./Makefile) and [VS Code setup](.vscode).
