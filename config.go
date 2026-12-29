@@ -1,4 +1,7 @@
-// Package config parses configuration values into a given struct.
+// Package config parses configuration values into a struct.
+// FromFile and FromBytes also accept a non-nil map[string]string or
+// a non-nil *map[string]string, allocating the map if necessary.
+// Parsed keys overwrite existing entries. Other entries are preserved.
 //
 // Requirements for configuration struct:
 // - A non-nil pointer to the struct must be passed.
@@ -20,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"reflect"
 
@@ -28,7 +32,7 @@ import (
 	"github.com/andreiavrammsd/config/internal/reader"
 )
 
-var ErrInvalidConfigType = errors.New("config type must be non-nil pointer to struct")
+var ErrInvalidConfigType = errors.New("expected a non-nil struct pointer or, for dotenv, a writable map[string]string")
 
 const dotEnvFile string = ".env"
 
@@ -39,10 +43,10 @@ type Config struct {
 	read        func(configStruct any, data reader.ValueReader) error
 }
 
-// FromFile parses config into struct from one or multiple dotenv files.
+// FromFile parses one or more dotenv files into a struct or string map.
 // If no file given, uses .env by default.
 func (c Config) FromFile(config any, files ...string) error {
-	if err := validateConfigType(config); err != nil {
+	if err := validateDotenvTarget(config); err != nil {
 		return err
 	}
 
@@ -66,13 +70,7 @@ func (c Config) FromFile(config any, files ...string) error {
 		file.Close()
 	}
 
-	c.interpolate(vars)
-
-	if err := c.read(config, func(s *string) string { return vars[*s] }); err != nil {
-		return err
-	}
-
-	return nil
+	return c.applyDotenv(config, vars)
 }
 
 // FromEnv parses config into struct from environment variables.
@@ -84,9 +82,9 @@ func (c Config) FromEnv(config any) error {
 	return c.read(config, func(s *string) string { return os.Getenv(*s) })
 }
 
-// FromBytes parses config into struct from byte array.
+// FromBytes parses dotenv data into a struct or string map.
 func (c Config) FromBytes(config any, input []byte) error {
-	if err := validateConfigType(config); err != nil {
+	if err := validateDotenvTarget(config); err != nil {
 		return err
 	}
 
@@ -96,9 +94,7 @@ func (c Config) FromBytes(config any, input []byte) error {
 		return err
 	}
 
-	c.interpolate(vars)
-
-	return c.read(config, func(s *string) string { return vars[*s] })
+	return c.applyDotenv(config, vars)
 }
 
 // FromJSON parses config into struct from json.
@@ -121,6 +117,36 @@ func New() Config {
 		interpolate: interpolator.New().Interpolate,
 		read:        reader.ReadToStruct,
 	}
+}
+
+func validateDotenvTarget(config any) error {
+	switch config.(type) {
+	case map[string]string, *map[string]string:
+		if !reflect.ValueOf(config).IsNil() {
+			return nil
+		}
+	}
+
+	return validateConfigType(config)
+}
+
+func (c Config) applyDotenv(config any, vars map[string]string) error {
+	c.interpolate(vars)
+
+	switch target := config.(type) {
+	case map[string]string:
+		maps.Copy(target, vars)
+	case *map[string]string:
+		if *target == nil {
+			*target = vars
+		} else {
+			maps.Copy(*target, vars)
+		}
+	default:
+		return c.read(config, func(s *string) string { return vars[*s] })
+	}
+
+	return nil
 }
 
 func validateConfigType(config any) error {
